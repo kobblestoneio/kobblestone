@@ -18,7 +18,8 @@ namespace Kobblestone.Operator.Controller;
 /// follows it immediately. It keeps no state and writes no status: the servers and repos come from the `Pod`'s labels
 /// (see <see cref="VolumeUsers"/>), the `FileBrowser`s from the <see cref="FileBrowserIndex"/>.
 /// </summary>
-[GenericRbac(Groups = [V1Pod.KubeGroup], Resources = [V1Pod.KubePluralName], Verbs = RbacVerb.Watch)]
+// KubeOps gets the current version of a Pod before it reconciles it, so watching alone is not enough.
+[GenericRbac(Groups = [V1Pod.KubeGroup], Resources = [V1Pod.KubePluralName], Verbs = RbacVerb.Watch | RbacVerb.Get)]
 [EntityRbac(typeof(V1Alpha1FileBrowser), Verbs = RbacVerb.Get)]
 public sealed class KobblestonePodController(
     IKubernetesClient client,

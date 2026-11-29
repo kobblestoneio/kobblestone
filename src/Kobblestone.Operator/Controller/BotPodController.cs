@@ -15,7 +15,8 @@ namespace Kobblestone.Operator.Controller;
 /// Watches the `Pod`s of `Bot`s (readiness, restarts and termination messages). It does not write any status itself:
 /// it only queues the `Bot`, whose controller derives its status from the `Pod`s.
 /// </summary>
-[GenericRbac(Groups = [V1Pod.KubeGroup], Resources = [V1Pod.KubePluralName], Verbs = RbacVerb.Watch)]
+// KubeOps gets the current version of a Pod before it reconciles it, so watching alone is not enough.
+[GenericRbac(Groups = [V1Pod.KubeGroup], Resources = [V1Pod.KubePluralName], Verbs = RbacVerb.Watch | RbacVerb.Get)]
 [EntityRbac(typeof(V1Alpha1Bot), Verbs = RbacVerb.Get)]
 public sealed class BotPodController(IKubernetesClient client, EntityQueue<V1Alpha1Bot> queueBot)
     : IEntityController<V1Pod>

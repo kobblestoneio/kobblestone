@@ -1,5 +1,16 @@
+- [v0.5.0-alpha3](#v050-alpha3)
 - [v0.5.0-alpha2](#v050-alpha2)
 - [v0.5.0-alpha1](#v050-alpha1)
+
+# v0.5.0-alpha3
+
+Image: `ghcr.io/kobblestoneio/kobblestone:0.5.0-alpha3`; manifests at `get.kobblestone.io/v0.5.0-alpha3/kobblestone.yaml`. It is not tagged `latest`.
+
+## Changes by Kind
+
+### Bug or Regression
+
+- Fix the operator failing to reconcile `Pod`s (`pods ... is forbidden: ... cannot get resource "pods"` in its log) since v0.5.0-alpha1: the permission to get `Pod`s came with the removed route registration. `FileBrowser`s did not follow their server to another node, and `Bot`s did not notice their `Pod`s changing. Upgrade with the manifest or chart of this release, which adds the permission.
 
 # v0.5.0-alpha2
 

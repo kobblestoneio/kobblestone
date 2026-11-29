@@ -100,6 +100,7 @@ rules:
   resources:
   - pods
   verbs:
+  - get
   - watch
 - apiGroups:
   - ""
@@ -115,6 +116,7 @@ rules:
   resources:
   - pods
   verbs:
+  - get
   - watch
 - apiGroups:
   - ""
