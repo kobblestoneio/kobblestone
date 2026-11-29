@@ -8,7 +8,7 @@ using KubernetesCRDModelGen.Models.gateway.networking.k8s.io;
 namespace Kobblestone.Operator.Entities.V1Alpha1;
 
 [Description("""
-             A `Router` defines a lightweight proxy routing Minecraft traffic based on the [Server Address](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Handshake) field of handshakes.
+             A `Router` defines a lightweight proxy routing Minecraft traffic based on the [Server Address](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Handshake) field of handshakes. Its Pods run [Obsidian](https://github.com/kobblestoneio/obsidian), which reads the `Router`'s `Route`s itself (with a `ServiceAccount` `<name>-router` allowed to read them) and its configuration from the `ConfigMap` `<name>-router`.
 
              Usually, routers sit on the edge of your Minecraft infrastructure and may very well be exposed to the internet.
 
@@ -234,7 +234,7 @@ public sealed class
     public record V1Alpha1RouterPod
     {
         [Description("""
-                     Allows specifying a custom image for the `Router` pod.
+                     Allows specifying a custom image for the `Router` pod. It must be an [Obsidian](https://github.com/kobblestoneio/obsidian) image compatible with the default one.
                      """)]
         [ExternalDocs("https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#Container")]
         public string? Image { get; set; }

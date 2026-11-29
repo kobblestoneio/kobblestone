@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and manifests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      # Building the operator regenerates kustomize/generated and the three manifests at the repository root (with
+      # `kubectl kustomize`; kubectl is preinstalled on the runners).
+      - name: Build
+        run: dotnet build src/Kobblestone.slnx -c Release
+
+      - name: Manifests are up to date
+        run: |
+          if ! git diff --exit-code -- kustomize kobblestone.yaml kobblestone-crds.yaml kobblestone-operator.yaml; then
+            echo "::error::The committed manifests differ from a fresh build. Build the operator and commit the result."
+            exit 1
+          fi
+
+  images:
+    name: Image builds
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: kobblestone
+            dockerfile: Dockerfile
+          - name: account-auth
+            dockerfile: src/Kobblestone.AccountAuth/Dockerfile
+          - name: bot-runner
+            dockerfile: src/Kobblestone.BotRunner/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.name }} for amd64 and arm64
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

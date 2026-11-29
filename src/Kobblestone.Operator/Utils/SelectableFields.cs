@@ -27,6 +27,11 @@ public static class SelectableFields
     public const string ParentRouterName = "spec.parentRef.name";
 
     /// <summary>
+    /// Name of the backend of a `Route` (<c>spec.backendRef.name</c>). Its kind and namespace still have to be checked.
+    /// </summary>
+    public const string BackendName = "spec.backendRef.name";
+
+    /// <summary>
     /// Name of the `Account` a `Bot` authenticates with (<c>spec.auth.accountRef.name</c>).
     /// </summary>
     public const string AccountName = "spec.auth.accountRef.name";

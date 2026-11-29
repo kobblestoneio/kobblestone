@@ -2,186 +2,121 @@
 
 using Kobblestone.Operator.Constants;
 using Kobblestone.Operator.Entities.V1Alpha1;
-using Kobblestone.Operator.Finalizer;
-using Kobblestone.Operator.Services;
 using Kobblestone.Operator.Utils;
 
 using KubeOps.Abstractions.Events;
 using KubeOps.Abstractions.Rbac;
 using KubeOps.Abstractions.Reconciliation;
 using KubeOps.Abstractions.Reconciliation.Controller;
-using KubeOps.Abstractions.Reconciliation.Finalizer;
 using KubeOps.KubernetesClient;
-using KubeOps.KubernetesClient.Selectors;
 
 namespace Kobblestone.Operator.Controller;
 
-[EntityRbac(typeof(V1Alpha1Route), Verbs = RbacVerb.Watch | RbacVerb.Get | RbacVerb.Update)]
+/// <summary>
+/// Accepts `Route`s for their `Router` and resolves their backend into the status. The router Pods (Obsidian's
+/// kobblestone provider) read the Routes and route <c>status.hostname</c> to <c>status.backend</c>, so nothing is
+/// registered on the Pods: a Route without both is not routed.
+/// </summary>
+[EntityRbac(typeof(V1Alpha1Route), Verbs = RbacVerb.Watch | RbacVerb.Get | RbacVerb.List | RbacVerb.Update)]
 [EntityRbac(typeof(V1Alpha1Server), Verbs = RbacVerb.Get)]
 [EntityRbac(typeof(V1Alpha1Router), Verbs = RbacVerb.Get)]
 [EntityRbac(typeof(V1Alpha1Network), Verbs = RbacVerb.Get)]
-[GenericRbac(Groups = [V1Pod.KubeGroup], Resources = [V1Pod.KubePluralName],
-    Verbs = RbacVerb.List | RbacVerb.Update)]
 public sealed class RouteController(
     IKubernetesClient client,
-    IRouterApi routerApi,
-    EntityFinalizerAttacher<RouteFinalizer, V1Alpha1Route> finalizer,
     EventPublisher emitEvent) : IEntityController<V1Alpha1Route>
 {
+    private const string AcceptedCondition = "Accepted";
+
+    /// <summary>Written by earlier versions, which registered routes on mc-router.</summary>
+    private const string RegisteredCondition = "Registered";
+
+    /// <summary>How long a joining player waits for a hibernating server.</summary>
+    private const string WakeHold = "25s";
+
     public async Task<ReconciliationResult<V1Alpha1Route>> ReconcileAsync(V1Alpha1Route entity,
         CancellationToken cancellationToken)
     {
-        entity = await finalizer(entity, cancellationToken).ConfigureAwait(false);
-
+        var before = EntityQueueExtensions.Snapshot(entity.Status);
         var routerName = entity.Spec.ParentRef.Name;
-
-        var prevRouterName = entity.Status.RouterName;
-
-        var backend = await ResolveBackendAsync(entity, cancellationToken).ConfigureAwait(false);
-
-        var syncRequired = prevRouterName != routerName
-                           || entity.Status.Hostname != entity.Spec.Hostname
-                           || entity.Status.Backend != backend;
-
-        // Without `Registered`, a previous reconcile did not register the route on all router Pods yet.
-        if (!syncRequired && entity.Status.Conditions.Any(c => c is { Type: RegisteredCondition, Status: "True" }))
-        {
-            return ReconciliationResult<V1Alpha1Route>.Success(entity);
-        }
+        TimeSpan? retry = null;
 
         var router = await client.GetAsync<V1Alpha1Router>(routerName, entity.Namespace(), cancellationToken)
             .ConfigureAwait(false);
 
         if (router is null)
         {
-            await emitEvent(entity,
-                "RouterNotFound",
-                $"Router {routerName} not found.",
-                EventType.Warning, cancellationToken).ConfigureAwait(false);
-
-            return ReconciliationResult<V1Alpha1Route>.Success(entity, TimeSpan.FromSeconds(10));
-        }
-
-        if (!WildcardUtils.IsAllowedHost(router.Spec.Hostnames ?? [], entity.Spec.Hostname))
-        {
-            await emitEvent(entity,
-                "HostnameNotAccepted",
-                $"Hostname {entity.Spec.Hostname} is not accepted by router {routerName}.",
-                EventType.Warning, cancellationToken).ConfigureAwait(false);
-
-            return ReconciliationResult<V1Alpha1Route>.Success(entity, TimeSpan.FromSeconds(30));
-        }
-
-        // Uninstall route on the previous router
-        if (!string.IsNullOrEmpty(entity.Status.RouterName) && prevRouterName != routerName &&
-            !string.IsNullOrEmpty(entity.Status.Hostname))
-        {
-            var prevRouterPods = await client.ListAsync<V1Pod>(entity.Namespace(),
-                    new EqualsLabelSelector("kobblestone.io/router", entity.Status.RouterName),
-                    cancellationToken: cancellationToken)
+            await Reject(entity, "RouterNotFound", $"Router {routerName} not found.", cancellationToken)
                 .ConfigureAwait(false);
-
-            foreach (var pod in prevRouterPods)
-            {
-                // Skip Pods that have not been synced at all yet
-                if (!IsSynced(pod))
-                {
-                    continue;
-                }
-
-                var routerApiBaseUrl = $"http://{pod.Status.PodIP}:8080";
-
-                await routerApi.DeleteRouteAsync(routerApiBaseUrl, entity.Status.Hostname, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+            retry = TimeSpan.FromSeconds(10);
         }
-
-        if (backend is null)
+        else if (!WildcardUtils.IsAllowedHost(router.Spec.Hostnames ?? [], entity.Spec.Hostname))
         {
-            await emitEvent(entity,
-                "BackendNotFound",
-                $"Route cannot be installed because its backend {entity.Spec.BackendRef.Kind ?? "Server"} " +
-                $"{entity.Spec.BackendRef.Name} was not found.",
-                EventType.Warning, cancellationToken).ConfigureAwait(false);
-
-            return ReconciliationResult<V1Alpha1Route>.Success(entity, TimeSpan.FromSeconds(10));
+            await Reject(entity, "HostnameNotAccepted",
+                $"Hostname {entity.Spec.Hostname} is not accepted by router {routerName}.", cancellationToken)
+                .ConfigureAwait(false);
+            retry = TimeSpan.FromSeconds(30);
         }
-
-        var previousHostname = entity.Status.Hostname;
-
-        // The status is written before the router Pods are listed: a router Pod syncing its routes (from the routes'
-        // status, see RouterPodController) either reads this status, or it is listed below. Pods that have not synced
-        // yet may have read the routes before, so the route is registered on them once they have synced.
-        if (syncRequired)
+        else if (await ResolveBackendAsync(entity, cancellationToken).ConfigureAwait(false) is not
+                 { } backend)
+        {
+            await Reject(entity, "BackendNotFound",
+                $"Backend {entity.Spec.BackendRef.Kind ?? "Server"} {entity.Spec.BackendRef.Name} was not found.",
+                cancellationToken).ConfigureAwait(false);
+            retry = TimeSpan.FromSeconds(10);
+        }
+        else
         {
             entity.Status.RouterName = router.Name();
             entity.Status.Hostname = entity.Spec.Hostname;
-            entity.Status.Backend = backend;
+            entity.Status.Backend = backend.Address;
+            entity.Status.Wake = backend.Hibernates ? new V1Alpha1Route.V1Alpha1RouteWake { Hold = WakeHold } : null;
+            SetAccepted(entity, true, "Accepted", $"Routed by router {router.Name()}.");
+        }
 
-            SetRegistered(entity, false, "Registering", "Registering the route on the router Pods.");
-
+        if (EntityQueueExtensions.Snapshot(entity.Status) != before)
+        {
             entity = await client.UpdateStatusAsync(entity, cancellationToken).ConfigureAwait(false);
         }
 
-        var routerPods = await client.ListAsync<V1Pod>(entity.Namespace(),
-                new EqualsLabelSelector("kobblestone.io/router", routerName), cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
-        var unsyncedPods = false;
-
-        foreach (var routerPod in routerPods)
-        {
-            if (routerPod.Metadata.DeletionTimestamp is not null || routerPod.Status.Phase is "Succeeded" or "Failed")
-            {
-                continue;
-            }
-
-            if (!IsSynced(routerPod))
-            {
-                unsyncedPods = true;
-
-                continue;
-            }
-
-            var routerApiBaseUrl = $"http://{routerPod.Status.PodIP}:8080";
-
-            // Delete obsolete route
-            if (previousHostname is not null && previousHostname != entity.Spec.Hostname)
-            {
-                await routerApi.DeleteRouteAsync(routerApiBaseUrl, previousHostname, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-
-            await routerApi.RegisterRouteAsync(routerApiBaseUrl, entity.Spec.Hostname, backend, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        if (unsyncedPods)
-        {
-            return ReconciliationResult<V1Alpha1Route>.Success(entity, TimeSpan.FromSeconds(5));
-        }
-
-        SetRegistered(entity, true, "Registered", "The route is registered on all router Pods.");
-
-        entity = await client.UpdateStatusAsync(entity, cancellationToken).ConfigureAwait(false);
-
-        return ReconciliationResult<V1Alpha1Route>.Success(entity);
+        return retry is { } delay
+            ? ReconciliationResult<V1Alpha1Route>.Success(entity, delay)
+            : ReconciliationResult<V1Alpha1Route>.Success(entity);
     }
 
-    private const string RegisteredCondition = "Registered";
-
-    private static bool IsSynced(V1Pod routerPod) =>
-        routerPod.Status.Conditions?.Any(c => c is { Type: "RoutesSynced", Status: "True" }) is true;
-
-    private static void SetRegistered(V1Alpha1Route route, bool registered, string reason, string message)
+    /// <summary>
+    /// Stops routing the Route: the router only routes Routes with a hostname and backend in their status.
+    /// </summary>
+    private async Task Reject(V1Alpha1Route route, string reason, string message, CancellationToken cancellationToken)
     {
-        var status = registered ? "True" : "False";
-        var condition = route.Status.Conditions.FirstOrDefault(c => c.Type == RegisteredCondition);
+        if (route.Status.Conditions.FirstOrDefault(c => c.Type == AcceptedCondition) is not
+            { Status: "False" } previous || previous.Reason != reason)
+        {
+            await emitEvent(route, reason, message, EventType.Warning, cancellationToken).ConfigureAwait(false);
+        }
+
+        route.Status.RouterName = null;
+        route.Status.Hostname = null;
+        route.Status.Backend = null;
+        route.Status.Wake = null;
+        SetAccepted(route, false, reason, message);
+    }
+
+    private static void SetAccepted(V1Alpha1Route route, bool accepted, string reason, string message)
+    {
+        var status = accepted ? "True" : "False";
+        var conditions = route.Status.Conditions;
+
+        foreach (var obsolete in conditions.Where(c => c.Type == RegisteredCondition).ToList())
+        {
+            conditions.Remove(obsolete);
+        }
+
+        var condition = conditions.FirstOrDefault(c => c.Type == AcceptedCondition);
 
         if (condition is null)
         {
-            condition = new V1Condition { Type = RegisteredCondition };
-            route.Status.Conditions.Add(condition);
+            condition = new V1Condition { Type = AcceptedCondition };
+            conditions.Add(condition);
         }
 
         if (condition.Status != status)
@@ -195,51 +130,52 @@ public sealed class RouteController(
         condition.ObservedGeneration = route.Generation();
     }
 
-    private async Task<string?> ResolveBackendAsync(V1Alpha1Route route, CancellationToken cancellationToken)
+    private sealed record Backend(string Address, bool Hibernates);
+
+    private async Task<Backend?> ResolveBackendAsync(V1Alpha1Route route, CancellationToken cancellationToken)
     {
         var backendRef = route.Spec.BackendRef;
+        var ns = backendRef.Namespace ?? route.Namespace();
 
         switch (backendRef.Kind)
         {
             case null or "Server":
             {
-                var server = await client
-                    .GetAsync<V1Alpha1Server>(backendRef.Name, backendRef.Namespace ?? route.Namespace(),
-                        cancellationToken)
+                var server = await client.GetAsync<V1Alpha1Server>(backendRef.Name, ns, cancellationToken)
                     .ConfigureAwait(false);
 
                 return server is null
                     ? null
-                    : $"{ServiceExtensions.ServiceDnsName(server.Name(), server.Namespace())}:{(server.Spec.Service?.Port ?? MinecraftConstants.DefaultMinecraftPort)}";
+                    : new Backend(Address(server.Name(), server.Namespace(), server.Spec.Service?.Port),
+                        server.Spec.AutoSleep?.Mode is AutoSleepMode.Hibernate);
             }
             case "Network":
             {
-                var network = await client
-                    .GetAsync<V1Alpha1Network>(backendRef.Name, backendRef.Namespace ?? route.Namespace(),
-                        cancellationToken).ConfigureAwait(false);
+                var network = await client.GetAsync<V1Alpha1Network>(backendRef.Name, ns, cancellationToken)
+                    .ConfigureAwait(false);
 
                 return network is null
                     ? null
-                    : $"{ServiceExtensions.ServiceDnsName(network.Name(), network.Namespace())}:{(network.Spec.Service?.Port ?? MinecraftConstants.DefaultMinecraftPort)}";
+                    : new Backend(Address(network.Name(), network.Namespace(), network.Spec.Service?.Port), false);
             }
             case "Router":
             {
-                var router = await client
-                    .GetAsync<V1Alpha1Router>(backendRef.Name, backendRef.Namespace ?? route.Namespace(),
-                        cancellationToken)
+                var router = await client.GetAsync<V1Alpha1Router>(backendRef.Name, ns, cancellationToken)
                     .ConfigureAwait(false);
 
                 return router is null
                     ? null
-                    : $"{ServiceExtensions.ServiceDnsName(router.Name(), router.Namespace())}:{(router.Spec.Service?.Port ?? MinecraftConstants.DefaultMinecraftPort)}";
+                    : new Backend(Address(router.Name(), router.Namespace(), router.Spec.Service?.Port), false);
             }
             case "Service":
-                return
-                    $"{ServiceExtensions.ServiceDnsName(backendRef.Name, backendRef.Namespace ?? route.Namespace())}:{(backendRef.Port ?? MinecraftConstants.DefaultMinecraftPort)}";
+                return new Backend(Address(backendRef.Name, ns, backendRef.Port), false);
             default:
                 return null;
         }
     }
+
+    private static string Address(string name, string ns, int? port) =>
+        $"{ServiceExtensions.ServiceDnsName(name, ns)}:{port ?? MinecraftConstants.DefaultMinecraftPort}";
 
     public Task<ReconciliationResult<V1Alpha1Route>> DeletedAsync(V1Alpha1Route entity,
         CancellationToken cancellationToken)

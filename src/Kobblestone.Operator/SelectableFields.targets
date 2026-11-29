@@ -11,6 +11,7 @@
     <CrdSelectableField Include="backups_kobblestone_io.yaml" JsonPath=".spec.targetRef.name"/>
     <CrdSelectableField Include="restores_kobblestone_io.yaml" JsonPath=".spec.targetRef.name"/>
     <CrdSelectableField Include="routes_kobblestone_io.yaml" JsonPath=".spec.parentRef.name"/>
+    <CrdSelectableField Include="routes_kobblestone_io.yaml" JsonPath=".spec.backendRef.name"/>
     <CrdSelectableField Include="bots_kobblestone_io.yaml" JsonPath=".spec.auth.accountRef.name"/>
     <CrdSelectableField Include="backuprepos_kobblestone_io.yaml" JsonPath=".spec.persistentVolumeClaim.name"/>
   </ItemGroup>

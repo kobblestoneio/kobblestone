@@ -265,7 +265,8 @@ spec:
 ## Special Thanks
 
 Kobblestone is built on the shoulders of
-[docker-minecraft-server](https://github.com/itzg/docker-minecraft-server), [mc-router](https://github.com/itzg/mc-router),
+[docker-minecraft-server](https://github.com/itzg/docker-minecraft-server), [mc-router](https://github.com/itzg/mc-router)
+(the model for [Obsidian](https://github.com/kobblestoneio/obsidian), which routes Kobblestone's players),
 [docker-mc-backup](https://github.com/itzg/docker-mc-backup), [docker-mc-proxy](https://github.com/itzg/docker-mc-proxy),
 [Velocity](https://papermc.io/software/velocity/) and
 [Minecraft-Console-Client](https://github.com/MCCTeam/Minecraft-Console-Client). Thank you to

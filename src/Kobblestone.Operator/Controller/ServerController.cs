@@ -69,6 +69,8 @@ public sealed class ServerController(
     IKubernetesClient client,
     EntityFinalizerAttacher<ServerFinalizer, V1Alpha1Server> finalizer,
     EntityQueue<V1Alpha1Network> queueNetwork,
+    EntityQueue<V1Alpha1Route> queueRoute,
+    IConfiguration configuration,
     EventPublisher emitEvent
 ) : IEntityController<V1Alpha1Server>
 {
@@ -97,6 +99,10 @@ public sealed class ServerController(
         // Hibernation and wake-ups are requested via annotations. The decision is recorded in the Hibernating
         // condition, which only this controller writes.
         var (hibernationRequested, hibernatingCondition) = GetHibernationRequest(entity);
+
+        // Only the annotations this reconcile acts on are removed at the end. A wake-up requested while it runs (a
+        // router holding a player right after the server went to sleep) stays for the next reconcile.
+        var wakeUpRequested = entity.GetAnnotation(ServerAnnotations.WakeUp) is "true";
 
         if (hibernatingCondition is not null)
         {
@@ -136,7 +142,24 @@ public sealed class ServerController(
 
         await EnsureForwardingConfigMapAsync(entity, cancellationToken).ConfigureAwait(false);
 
+        if (await EnsureProxyConfigMapAsync(entity, cancellationToken).ConfigureAwait(false) is null)
+        {
+            var conflict =
+                $"A ConfigMap named {ProxyConfigMapName(entity)} exists, but does not belong to the Server. Delete or rename it.";
+
+            await emitEvent(entity, "ConfigMapConflict", conflict, EventType.Warning, cancellationToken)
+                .ConfigureAwait(false);
+
+            entity.WithCondition(ServerConditions.Error.WithReason("ConfigMapConflict").WithMessage(conflict));
+
+            entity = await client.UpdateStatusAsync(entity, cancellationToken).ConfigureAwait(false);
+
+            return ReconciliationResult<V1Alpha1Server>.Success(entity, TimeSpan.FromSeconds(30));
+        }
+
         await EnsureRouteAsync(entity, cancellationToken).ConfigureAwait(false);
+
+        await QueueRoutesAsync(entity, cancellationToken).ConfigureAwait(false);
 
         await EnsureNetworkPolicyAsync(entity, cancellationToken).ConfigureAwait(false);
 
@@ -211,7 +234,11 @@ public sealed class ServerController(
             // Only remove the requests once the decision is persisted in the status. If this update fails, the next
             // reconcile applies the same decision again.
             entity.Annotations().Remove(ServerAnnotations.Hibernate);
-            entity.Annotations().Remove(ServerAnnotations.WakeUp);
+
+            if (wakeUpRequested)
+            {
+                entity.Annotations().Remove(ServerAnnotations.WakeUp);
+            }
 
             entity = await client.UpdateAsync(entity, cancellationToken).ConfigureAwait(false);
         }
@@ -273,6 +300,69 @@ public sealed class ServerController(
                 .RequeueAsync(client, networkName, server.Namespace(), cancellationToken)
                 .ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// The `Route`s with this server as backend carry its `autoSleep` mode in their status (<c>status.wake</c>), which
+    /// their router reads. Queue them, so they pick up changes of the mode.
+    /// </summary>
+    private async Task QueueRoutesAsync(V1Alpha1Server server, CancellationToken cancellationToken)
+    {
+        var routes = await client
+            .ListAsync<V1Alpha1Route>(
+                null,
+                fieldSelector: SelectableFields.EqualTo(SelectableFields.BackendName, server.Name()),
+                cancellationToken: cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var hibernates = server.Spec.AutoSleep?.Mode is AutoSleepMode.Hibernate;
+
+        foreach (var route in routes)
+        {
+            if (
+                route.Spec.BackendRef.Kind is null or "Server"
+                && (route.Spec.BackendRef.Namespace ?? route.Namespace()) == server.Namespace()
+                && route.Status.Backend is not null
+                && (route.Status.Wake is not null) != hibernates
+            )
+            {
+                await queueRoute
+                    .RequeueAsync(client, route.Name(), route.Namespace(), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Name of the ConfigMap with the configuration of the proxy sidecar (<see cref="ObsidianConfig"/>).
+    /// </summary>
+    private static string ProxyConfigMapName(V1Alpha1Server server) => $"{server.Name()}-proxy";
+
+    /// <summary>
+    /// The configuration of the proxy sidecar. It is mounted, not passed as arguments: Obsidian reads it again when it
+    /// changes, so changing `autoSleep` does not restart the server. Returns <c>null</c> when a ConfigMap with its name
+    /// exists that the server does not own.
+    /// </summary>
+    private Task<V1ConfigMap?> EnsureProxyConfigMapAsync(
+        V1Alpha1Server server,
+        CancellationToken cancellationToken
+    )
+    {
+        var webhookBaseUrl = ObsidianConfig.WebhookBaseUrl(configuration);
+
+        return client.EnsureOwnedAsync<V1ConfigMap>(
+            server,
+            ProxyConfigMapName(server),
+            () => new V1ConfigMap(),
+            cm =>
+                cm.Data = new Dictionary<string, string>
+                {
+                    [ObsidianConfig.ProvidersFile] = ObsidianConfig.SidecarProviders(),
+                    [ObsidianConfig.DocumentFile] = ObsidianConfig.SidecarDocument(server, webhookBaseUrl),
+                },
+            cancellationToken
+        );
     }
 
     private async Task<V1NetworkPolicy?> EnsureNetworkPolicyAsync(
@@ -944,6 +1034,14 @@ public sealed class ServerController(
                                 },
                             ]
                     )
+                    .Concat(
+                    [
+                        new V1Volume
+                        {
+                            Name = "proxy-config",
+                            ConfigMap = new V1ConfigMapVolumeSource { Name = ProxyConfigMapName(server) },
+                        },
+                    ])
                     .Concat(ServerForwarding.GetVolumes(server))
                     .Concat(server.Spec.Pod?.Volumes ?? [])
                     .ToList(),
@@ -951,10 +1049,23 @@ public sealed class ServerController(
                 [
                     new V1Container
                     {
+                        // Obsidian: forwards players to the server (localhost:25566) and, with `autoSleep.mode:
+                        // Hibernate`, tells the operator when the server had no players for a while. Its configuration
+                        // comes from the mounted ConfigMap (EnsureProxyConfigMapAsync).
                         Name = "proxy",
-                        Image = ContainerImages.Router,
+                        Image = ContainerImages.Obsidian,
                         RestartPolicy = "Always",
                         Resources = server.Spec.Pod?.ProxyResources ?? ContainerResources.Sidecar,
+                        Args =
+                        [
+                            "--api-binding",
+                            $":{ObsidianConfig.ApiPort}",
+                            "--providers-config",
+                            $"{ObsidianConfig.MountPath}/{ObsidianConfig.ProvidersFile}",
+                            // One server's players; HAProxy reserves memory per connection.
+                            "--max-connections",
+                            "1000",
+                        ],
                         Ports =
                         [
                             new V1ContainerPort
@@ -962,25 +1073,17 @@ public sealed class ServerController(
                                 Name = "minecraft",
                                 ContainerPort = MinecraftConstants.DefaultMinecraftPort,
                             },
-                            new V1ContainerPort { Name = "metrics", ContainerPort = 8080 },
+                            new V1ContainerPort { Name = "metrics", ContainerPort = ObsidianConfig.ApiPort },
                         ],
-                        Env = new List<V1EnvVar>()
-                            .Concat([
-                                new V1EnvVar { Name = "API_BINDING", Value = "0.0.0.0:8080" },
-                                new V1EnvVar { Name = "DEFAULT", Value = "localhost:25566" },
-                                new V1EnvVar { Name = "LOG_LEVEL", Value = "error" },
-                                new V1EnvVar { Name = "METRICS_BACKEND", Value = "prometheus" },
-                                new V1EnvVar { Name = "RECORD_LOGINS", Value = "true" },
-                                new V1EnvVar { Name = "WEBHOOK_REQUIRE_USER", Value = "true" },
-                                new V1EnvVar { Name = "AUTO_SCALE_DOWN", Value = "true" },
-                                new V1EnvVar
-                                {
-                                    Name = "AUTO_SCALE_DOWN_AFTER",
-                                    Value = $"{(server.Spec.AutoSleep?.TimeoutSeconds ?? 60)}s",
-                                },
-                                new V1EnvVar { Name = "AUTO_SCALE_WEBHOOK_URL", Value = "" },
-                            ])
-                            .ToList(),
+                        VolumeMounts =
+                        [
+                            new V1VolumeMount
+                            {
+                                Name = "proxy-config",
+                                MountPath = ObsidianConfig.MountPath,
+                                ReadOnlyProperty = true,
+                            },
+                        ],
                     },
                 ],
                 Containers =

@@ -35,7 +35,7 @@ spec:
         description: |-
           A `Route` defines a mapping from a hostname (e.g. `server.example.com`) to a Minecraft backend (`Server`, `Network, `Router` or `Service`).
 
-          Routes will be attached and installed on their parent `Router` instance, through which the hostname will be routable.
+          Routes attach to their parent `Router`, through which the hostname is routable. The router reads its `Route`s itself: once the operator has accepted a `Route` and resolved its backend (`status.hostname`, `status.backend`, condition `Accepted`), the router routes it.
         properties:
           spec:
             properties:
@@ -137,12 +137,22 @@ spec:
                 description: Name of the `Router` this `Route` is currently attached to.
                 nullable: true
                 type: string
+              wake:
+                description: 'Set when the backend is a `Server` with `autoSleep.mode: Hibernate`: while the server hibernates, the `Router` holds joining players for `hold`, asks the operator to wake the server, and lets them join once it is up. Read by the router ([Obsidian](https://github.com/kobblestoneio/obsidian)).'
+                nullable: true
+                properties:
+                  hold:
+                    description: How long a joining player waits for the server to start, e.g. `25s`.
+                    nullable: true
+                    type: string
+                type: object
             type: object
         required:
         - spec
         type: object
     selectableFields:
     - jsonPath: .spec.parentRef.name
+    - jsonPath: .spec.backendRef.name
     served: true
     storage: true
     subresources:

@@ -16,7 +16,6 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHttpClient();
 
-builder.Services.TryAddSingleton<IRouterApi, RouterApi>();
 builder.Services.TryAddSingleton<IRconConnectionFactory, RconConnectionFactory>();
 builder.Services.TryAddSingleton<RconTargetLocks>();
 builder.Services.TryAddSingleton<FileBrowserIndex>();
@@ -56,7 +55,6 @@ builder
         V1StatefulSet,
         ServerLabelSelector<V1StatefulSet>
     >()
-    .AddControllerWithLabelSelector<RouterPodController, V1Pod, RouterLabelSelector<V1Pod>>()
     .AddControllerWithLabelSelector<
         RouterServiceController,
         V1Service,
@@ -108,51 +106,6 @@ builder
 
 var app = builder.Build();
 
-app.MapPost(
-    "/webhooks/proxy/auto-scale/{serverNamespace}/{serverName}",
-    async (
-        string serverNamespace,
-        string serverName,
-        AutoScaleWebhookPayload payload,
-        IKubernetesClient client,
-        CancellationToken cancellationToken
-    ) =>
-    {
-        // This webhook only performs scale-down. Scale-up can only be performed by central router.
-        if (payload.Action is not "down")
-        {
-            return;
-        }
-
-        var server = await client
-            .GetAsync<V1Alpha1Server>(serverName, serverNamespace, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (
-            server
-            is not
-            {
-                Spec: { AutoSleep.Mode: AutoSleepMode.Hibernate, State: not ServerState.Stopped }
-            }
-        )
-        {
-            return;
-        }
-
-        if (
-            server.HasCondition(ServerConditions.Hibernating)
-            || server.GetAnnotation(ServerAnnotations.Hibernate) is "true"
-        )
-        {
-            return;
-        }
-
-        // Only request hibernation. The ServerController is the only writer of the server's status: it records the
-        // request in the Hibernating condition, scales the server down and removes the annotation again.
-        server.SetAnnotation(ServerAnnotations.Hibernate, "true");
-
-        await client.UpdateAsync(server, cancellationToken).ConfigureAwait(false);
-    }
-);
+app.MapObsidianWebhooks();
 
 app.Run();

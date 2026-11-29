@@ -4849,7 +4849,7 @@ spec:
                           Values:
                           - `None`: The server never sleeps.
                           - `Pause`: The server pauses ticking while it is empty (requires Minecraft 1.21.2 or later).
-                          - `Hibernate`: The server is stopped while it is empty and started again when a player connects through a `Router`.
+                          - `Hibernate`: The server is stopped while it is empty and started again when a player joins through a `Router` (its `spec.route`, or another `Route` to the server). The router holds the joining player for up to 25 seconds while the server starts, and shows the server as sleeping in the server list; players who wait longer are asked to join again.
                           - `LegacyPause`: The server process is paused while it is empty, using the [autopause](https://docker-minecraft-server.readthedocs.io/en/latest/misc/autopause-autostop/autopause/) feature of the image. For older versions.
                         enum:
                         - None
@@ -5562,7 +5562,7 @@ spec:
                         type: object
                       proxyResources:
                         description: |-
-                          Compute resources of the proxy sidecar ([mc-router](https://github.com/itzg/mc-router)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
+                          Compute resources of the proxy sidecar ([Obsidian](https://github.com/kobblestoneio/obsidian)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
 
                           Default is a request of `10m` CPU and `32Mi` memory, and a limit of `128Mi` memory.
                         externalDocs:
@@ -6667,7 +6667,7 @@ spec:
                                 Values:
                                 - `None`: The server never sleeps.
                                 - `Pause`: The server pauses ticking while it is empty (requires Minecraft 1.21.2 or later).
-                                - `Hibernate`: The server is stopped while it is empty and started again when a player connects through a `Router`.
+                                - `Hibernate`: The server is stopped while it is empty and started again when a player joins through a `Router` (its `spec.route`, or another `Route` to the server). The router holds the joining player for up to 25 seconds while the server starts, and shows the server as sleeping in the server list; players who wait longer are asked to join again.
                                 - `LegacyPause`: The server process is paused while it is empty, using the [autopause](https://docker-minecraft-server.readthedocs.io/en/latest/misc/autopause-autostop/autopause/) feature of the image. For older versions.
                               enum:
                               - None
@@ -7378,7 +7378,7 @@ spec:
                               type: object
                             proxyResources:
                               description: |-
-                                Compute resources of the proxy sidecar ([mc-router](https://github.com/itzg/mc-router)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
+                                Compute resources of the proxy sidecar ([Obsidian](https://github.com/kobblestoneio/obsidian)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
 
                                 Default is a request of `10m` CPU and `32Mi` memory, and a limit of `128Mi` memory.
                               externalDocs:
@@ -8760,7 +8760,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          A `Router` defines a lightweight proxy routing Minecraft traffic based on the [Server Address](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Handshake) field of handshakes.
+          A `Router` defines a lightweight proxy routing Minecraft traffic based on the [Server Address](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Handshake) field of handshakes. Its Pods run [Obsidian](https://github.com/kobblestoneio/obsidian), which reads the `Router`'s `Route`s itself (with a `ServiceAccount` `<name>-router` allowed to read them) and its configuration from the `ConfigMap` `<name>-router`.
 
           Usually, routers sit on the edge of your Minecraft infrastructure and may very well be exposed to the internet.
 
@@ -9195,7 +9195,8 @@ spec:
                     type: object
                   image:
                     description: Allows specifying a custom image for the `Router`
-                      pod.
+                      pod. It must be an [Obsidian](https://github.com/kobblestoneio/obsidian)
+                      image compatible with the default one.
                     externalDocs:
                       url: https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#Container
                     nullable: true
@@ -9478,7 +9479,7 @@ spec:
         description: |-
           A `Route` defines a mapping from a hostname (e.g. `server.example.com`) to a Minecraft backend (`Server`, `Network, `Router` or `Service`).
 
-          Routes will be attached and installed on their parent `Router` instance, through which the hostname will be routable.
+          Routes attach to their parent `Router`, through which the hostname is routable. The router reads its `Route`s itself: once the operator has accepted a `Route` and resolved its backend (`status.hostname`, `status.backend`, condition `Accepted`), the router routes it.
         properties:
           spec:
             properties:
@@ -9584,12 +9585,26 @@ spec:
                   to.
                 nullable: true
                 type: string
+              wake:
+                description: 'Set when the backend is a `Server` with `autoSleep.mode:
+                  Hibernate`: while the server hibernates, the `Router` holds joining
+                  players for `hold`, asks the operator to wake the server, and lets
+                  them join once it is up. Read by the router ([Obsidian](https://github.com/kobblestoneio/obsidian)).'
+                nullable: true
+                properties:
+                  hold:
+                    description: How long a joining player waits for the server to
+                      start, e.g. `25s`.
+                    nullable: true
+                    type: string
+                type: object
             type: object
         required:
         - spec
         type: object
     selectableFields:
     - jsonPath: .spec.parentRef.name
+    - jsonPath: .spec.backendRef.name
     served: true
     storage: true
     subresources:
@@ -9753,7 +9768,7 @@ spec:
                       Values:
                       - `None`: The server never sleeps.
                       - `Pause`: The server pauses ticking while it is empty (requires Minecraft 1.21.2 or later).
-                      - `Hibernate`: The server is stopped while it is empty and started again when a player connects through a `Router`.
+                      - `Hibernate`: The server is stopped while it is empty and started again when a player joins through a `Router` (its `spec.route`, or another `Route` to the server). The router holds the joining player for up to 25 seconds while the server starts, and shows the server as sleeping in the server list; players who wait longer are asked to join again.
                       - `LegacyPause`: The server process is paused while it is empty, using the [autopause](https://docker-minecraft-server.readthedocs.io/en/latest/misc/autopause-autostop/autopause/) feature of the image. For older versions.
                     enum:
                     - None
@@ -10502,7 +10517,7 @@ spec:
                     type: object
                   proxyResources:
                     description: |-
-                      Compute resources of the proxy sidecar ([mc-router](https://github.com/itzg/mc-router)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
+                      Compute resources of the proxy sidecar ([Obsidian](https://github.com/kobblestoneio/obsidian)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
 
                       Default is a request of `10m` CPU and `32Mi` memory, and a limit of `128Mi` memory.
                     externalDocs:

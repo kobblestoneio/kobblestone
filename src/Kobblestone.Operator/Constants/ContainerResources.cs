@@ -25,7 +25,7 @@ public static class ContainerResources
     };
 
     /// <summary>
-    /// The mc-router sidecar of `Server`s (auto-sleep and forwarding), which uses about 10 MiB.
+    /// The Obsidian sidecar of `Server`s (forwarding and auto-sleep), which uses about 20 MiB.
     /// </summary>
     public static V1ResourceRequirements Sidecar => new()
     {

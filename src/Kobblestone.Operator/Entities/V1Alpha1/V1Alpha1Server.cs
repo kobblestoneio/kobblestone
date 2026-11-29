@@ -357,7 +357,7 @@ public sealed class V1Alpha1Server
                 Values:
                 - `None`: The server never sleeps.
                 - `Pause`: The server pauses ticking while it is empty (requires Minecraft 1.21.2 or later).
-                - `Hibernate`: The server is stopped while it is empty and started again when a player connects through a `Router`.
+                - `Hibernate`: The server is stopped while it is empty and started again when a player joins through a `Router` (its `spec.route`, or another `Route` to the server). The router holds the joining player for up to 25 seconds while the server starts, and shows the server as sleeping in the server list; players who wait longer are asked to join again.
                 - `LegacyPause`: The server process is paused while it is empty, using the [autopause](https://docker-minecraft-server.readthedocs.io/en/latest/misc/autopause-autostop/autopause/) feature of the image. For older versions.
                 """
         )]
@@ -490,7 +490,7 @@ public sealed class V1Alpha1Server
 
         [Description(
             """
-                Compute resources of the proxy sidecar ([mc-router](https://github.com/itzg/mc-router)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
+                Compute resources of the proxy sidecar ([Obsidian](https://github.com/kobblestoneio/obsidian)) that runs next to the server container: players connect through it, and it reports activity for `autoSleep`. The server container is configured with `spec.resources`.
 
                 Default is a request of `10m` CPU and `32Mi` memory, and a limit of `128Mi` memory.
                 """

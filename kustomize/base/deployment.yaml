@@ -20,3 +20,6 @@ spec:
           env:
             - name: ASPNETCORE_URLS
               value: http://0.0.0.0:80
+            # Obsidian (routers, server sidecars) sends its webhooks here: the Service of these manifests.
+            - name: Operator__WebhookBaseUrl
+              value: http://kobblestone-operator-webhook.kobblestone-system.svc.cluster.local

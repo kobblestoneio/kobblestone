@@ -5,6 +5,7 @@ using Kobblestone.Operator.Entities.V1Alpha1;
 using Kobblestone.Operator.Utils;
 
 using KubeOps.Abstractions.Entities;
+using KubeOps.Abstractions.Events;
 using KubeOps.Abstractions.Rbac;
 using KubeOps.Abstractions.Reconciliation;
 using KubeOps.Abstractions.Reconciliation.Controller;
@@ -21,7 +22,18 @@ namespace Kobblestone.Operator.Controller;
     Verbs = RbacVerb.Get | RbacVerb.Create | RbacVerb.Update)]
 [GenericRbac(Groups = [V1Deployment.KubeGroup], Resources = [V1Deployment.KubePluralName],
     Verbs = RbacVerb.Get | RbacVerb.Create | RbacVerb.Update)]
-public sealed class RouterController(IKubernetesClient client) : IEntityController<V1Alpha1Router>
+// Each Router gets a ServiceAccount allowed to read the Routes (Obsidian's kobblestone provider) and a ConfigMap with
+// Obsidian's configuration.
+[GenericRbac(Groups = [V1ServiceAccount.KubeGroup], Resources = [V1ServiceAccount.KubePluralName, V1ConfigMap.KubePluralName],
+    Verbs = RbacVerb.Get | RbacVerb.Create | RbacVerb.Update)]
+[GenericRbac(Groups = [V1Role.KubeGroup], Resources = [V1Role.KubePluralName, V1RoleBinding.KubePluralName],
+    Verbs = RbacVerb.Get | RbacVerb.Create | RbacVerb.Update)]
+// The operator can only grant what it holds itself.
+[EntityRbac(typeof(V1Alpha1Route), Verbs = RbacVerb.Get | RbacVerb.List | RbacVerb.Watch)]
+public sealed class RouterController(
+    IKubernetesClient client,
+    IConfiguration configuration,
+    EventPublisher emitEvent) : IEntityController<V1Alpha1Router>
 {
     public async Task<ReconciliationResult<V1Alpha1Router>> ReconcileAsync(V1Alpha1Router entity,
         CancellationToken cancellationToken)
@@ -29,6 +41,14 @@ public sealed class RouterController(IKubernetesClient client) : IEntityControll
         var service = await EnsureServiceAsync(entity, cancellationToken).ConfigureAwait(false);
 
         await EnsureTcpRouteAsync(entity, cancellationToken).ConfigureAwait(false);
+
+        if (await EnsureObsidianAsync(entity, cancellationToken).ConfigureAwait(false) is { } conflict)
+        {
+            await emitEvent(entity, "ResourceConflict", conflict, EventType.Warning, cancellationToken)
+                .ConfigureAwait(false);
+
+            return ReconciliationResult<V1Alpha1Router>.Success(entity, TimeSpan.FromSeconds(30));
+        }
 
         var deploy = await EnsureDeploymentAsync(entity, cancellationToken).ConfigureAwait(false);
 
@@ -121,6 +141,73 @@ public sealed class RouterController(IKubernetesClient client) : IEntityControll
         return route;
     }
 
+    /// <summary>
+    /// The ServiceAccount, Role and RoleBinding that let the router Pods read the Router's `Route`s, and the ConfigMap
+    /// with Obsidian's configuration. Returns a message when one of them exists but belongs to someone else.
+    /// </summary>
+    private async Task<string?> EnsureObsidianAsync(V1Alpha1Router router, CancellationToken cancellationToken)
+    {
+        var name = ObsidianName(router);
+
+        var account = await client.EnsureOwnedAsync<V1ServiceAccount>(router, name,
+            () => new V1ServiceAccount(),
+            sa => sa.Metadata.Labels = PodLabels(router),
+            cancellationToken).ConfigureAwait(false);
+
+        var role = await client.EnsureOwnedAsync<V1Role>(router, name,
+            () => new V1Role(),
+            r =>
+            {
+                r.Metadata.Labels = PodLabels(router);
+                r.Rules =
+                [
+                    new V1PolicyRule
+                    {
+                        ApiGroups = ["kobblestone.io"], Resources = ["routes"], Verbs = ["get", "list", "watch"],
+                    },
+                ];
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        var binding = await client.EnsureOwnedAsync<V1RoleBinding>(router, name,
+            () => new V1RoleBinding(),
+            b =>
+            {
+                b.Metadata.Labels = PodLabels(router);
+                b.RoleRef = new V1RoleRef { ApiGroup = V1Role.KubeGroup, Kind = V1Role.KubeKind, Name = name };
+                b.Subjects =
+                [
+                    new Rbacv1Subject
+                    {
+                        Kind = V1ServiceAccount.KubeKind, Name = name, NamespaceProperty = router.Namespace(),
+                    },
+                ];
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        var webhookBaseUrl = ObsidianConfig.WebhookBaseUrl(configuration);
+        var config = await client.EnsureOwnedAsync<V1ConfigMap>(router, name,
+            () => new V1ConfigMap(),
+            cm =>
+            {
+                cm.Metadata.Labels = PodLabels(router);
+                cm.Data = new Dictionary<string, string>
+                {
+                    [ObsidianConfig.ProvidersFile] = ObsidianConfig.RouterProviders(router),
+                    [ObsidianConfig.DocumentFile] = ObsidianConfig.RouterDocument(router, webhookBaseUrl),
+                };
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return account is null || role is null || binding is null || config is null
+            ? $"A ServiceAccount, Role, RoleBinding or ConfigMap named {name} exists, but does not belong to the " +
+              "Router. Delete or rename it."
+            : null;
+    }
+
+    /// <summary>Name of the router Pods' ServiceAccount, Role, RoleBinding and ConfigMap.</summary>
+    private static string ObsidianName(V1Alpha1Router router) => $"{router.Name()}-router";
+
     private async Task<V1Deployment> EnsureDeploymentAsync(V1Alpha1Router router, CancellationToken cancellationToken)
     {
         var deploy = await client.GetAsync<V1Deployment>(router.Name(), router.Namespace(), cancellationToken)
@@ -185,18 +272,29 @@ public sealed class RouterController(IKubernetesClient client) : IEntityControll
                 Affinity = router.Spec.Pod?.Affinity,
                 NodeSelector = router.Spec.Pod?.NodeSelector,
                 Tolerations = router.Spec.Pod?.Tolerations,
-                ReadinessGates =
+                ServiceAccountName = ObsidianName(router),
+                Volumes =
                 [
-                    new V1PodReadinessGate { ConditionType = "RoutesSynced" }
+                    new V1Volume
+                    {
+                        Name = "config",
+                        ConfigMap = new V1ConfigMapVolumeSource { Name = ObsidianName(router) },
+                    },
                 ],
                 Containers =
                 [
                     new V1Container
                     {
                         Name = "router",
-                        Image = router.Spec.Pod?.Image ?? ContainerImages.Router,
+                        Image = router.Spec.Pod?.Image ?? ContainerImages.Obsidian,
                         ImagePullPolicy = router.Spec.Pod?.ImagePullPolicy,
-                        Args = new List<string> { "--api-binding", ":8080" }
+                        // Obsidian reads the Router's Routes itself (kobblestone provider) and its static routes from the
+                        // ConfigMap. Without the api provider, its REST API is read-only.
+                        Args = new List<string>
+                            {
+                                "--api-binding", $":{ObsidianConfig.ApiPort}",
+                                "--providers-config", $"{ObsidianConfig.MountPath}/{ObsidianConfig.ProvidersFile}",
+                            }
                             .Concat(router.Spec.Networking?.ProxyProtocol?.Receive is true
                                 ? ["--receive-proxy-protocol"]
                                 : [])
@@ -225,24 +323,23 @@ public sealed class RouterController(IKubernetesClient client) : IEntityControll
                             {
                                 Name = "minecraft", ContainerPort = MinecraftConstants.DefaultMinecraftPort,
                             },
-                            new V1ContainerPort { Name = "api", ContainerPort = 8080 }
+                            new V1ContainerPort { Name = "api", ContainerPort = ObsidianConfig.ApiPort }
                         ],
-                        // The operator registers routes once the API accepts connections (RouterPodController).
+                        // Ready once HAProxy runs and every provider has read its source: a new Pod gets no players
+                        // before it knows the routes.
                         ReadinessProbe = new V1Probe
                         {
-                            TcpSocket = new V1TCPSocketAction { Port = "api" },
+                            HttpGet = new V1HTTPGetAction { Path = "/healthz", Port = "api" },
                             PeriodSeconds = 2,
                             FailureThreshold = 3
                         },
                         Resources = router.Spec.Resources,
-                        Env =
+                        VolumeMounts =
                         [
-                            new V1EnvVar
+                            new V1VolumeMount
                             {
-                                Name = "MAPPING",
-                                Value = string.Join("\n",
-                                    (router.Spec.StaticRoutes ?? []).Select(r => $"{r.Hostname}={r.Backend}"))
-                            }
+                                Name = "config", MountPath = ObsidianConfig.MountPath, ReadOnlyProperty = true,
+                            },
                         ]
                     }
                 ]

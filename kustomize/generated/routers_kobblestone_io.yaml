@@ -35,7 +35,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          A `Router` defines a lightweight proxy routing Minecraft traffic based on the [Server Address](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Handshake) field of handshakes.
+          A `Router` defines a lightweight proxy routing Minecraft traffic based on the [Server Address](https://minecraft.wiki/w/Java_Edition_protocol/Packets#Handshake) field of handshakes. Its Pods run [Obsidian](https://github.com/kobblestoneio/obsidian), which reads the `Router`'s `Route`s itself (with a `ServiceAccount` `<name>-router` allowed to read them) and its configuration from the `ConfigMap` `<name>-router`.
 
           Usually, routers sit on the edge of your Minecraft infrastructure and may very well be exposed to the internet.
 
@@ -467,7 +467,7 @@ spec:
                         type: object
                     type: object
                   image:
-                    description: Allows specifying a custom image for the `Router` pod.
+                    description: Allows specifying a custom image for the `Router` pod. It must be an [Obsidian](https://github.com/kobblestoneio/obsidian) image compatible with the default one.
                     externalDocs:
                       url: https://kubernetes.io/docs/reference/kubernetes-api/core/pod-v1/#Container
                     nullable: true

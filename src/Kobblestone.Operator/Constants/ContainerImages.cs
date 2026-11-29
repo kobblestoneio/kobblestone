@@ -5,7 +5,10 @@ public static class ContainerImages
     public static string MinecraftServer(string? javaVersion)
         => $"itzg/minecraft-server:2026.11.1-{(javaVersion ?? "java25")}";
 
-    public const string Router = "itzg/mc-router:1.56.5";
+    /// <summary>
+    /// <a href="https://github.com/kobblestoneio/obsidian">Obsidian</a>, the router of `Router`s and the proxy sidecar of `Server`s.
+    /// </summary>
+    public const string Obsidian = "ghcr.io/kobblestoneio/obsidian:0.3.0-alpha1";
 
     public const string Proxy = "itzg/mc-proxy:java25-2026.11.2";
 

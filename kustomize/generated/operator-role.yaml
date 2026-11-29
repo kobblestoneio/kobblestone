@@ -120,24 +120,6 @@ rules:
   - ""
   nonResourceURLs: []
   resources:
-  - pods
-  verbs:
-  - list
-  - update
-- apiGroups:
-  - ""
-  nonResourceURLs: []
-  resources:
-  - pods
-  - pods/status
-  verbs:
-  - get
-  - watch
-  - update
-- apiGroups:
-  - ""
-  nonResourceURLs: []
-  resources:
   - secrets
   verbs:
   - get
@@ -199,6 +181,16 @@ rules:
   nonResourceURLs: []
   resources:
   - serviceaccounts
+  verbs:
+  - get
+  - create
+  - update
+- apiGroups:
+  - ""
+  nonResourceURLs: []
+  resources:
+  - serviceaccounts
+  - configmaps
   verbs:
   - get
   - create
@@ -643,6 +635,16 @@ rules:
   nonResourceURLs: []
   resources:
   - roles
+  verbs:
+  - get
+  - create
+  - update
+- apiGroups:
+  - rbac.authorization.k8s.io
+  nonResourceURLs: []
+  resources:
+  - roles
+  - rolebindings
   verbs:
   - get
   - create
