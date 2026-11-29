@@ -21,8 +21,11 @@ public static class ObsidianConfig
 
     public const string DocumentFile = "routes.json";
 
-    /// <summary>The server container listens here; the sidecar forwards players to it.</summary>
-    public const string ServerBackend = "localhost:25566";
+    /// <summary>
+    /// The server container listens here; the sidecar forwards players to it. An address, not <c>localhost</c>: Obsidian
+    /// resolves backend names through DNS, which does not read <c>/etc/hosts</c>.
+    /// </summary>
+    public const string ServerBackend = "127.0.0.1:25566";
 
     /// <summary>Port of Obsidian's REST API, `/healthz` and `/metrics`.</summary>
     public const int ApiPort = 8080;

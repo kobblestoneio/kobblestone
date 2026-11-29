@@ -1,4 +1,15 @@
+- [v0.5.0-alpha2](#v050-alpha2)
 - [v0.5.0-alpha1](#v050-alpha1)
+
+# v0.5.0-alpha2
+
+Image: `ghcr.io/kobblestoneio/kobblestone:0.5.0-alpha2`; manifests at `get.kobblestone.io/v0.5.0-alpha2/kobblestone.yaml`. It is not tagged `latest`.
+
+## Changes by Kind
+
+### Bug or Regression
+
+- Fix `Server`s never becoming ready on clusters whose DNS does not answer `localhost` (e.g. k3s): the Obsidian sidecar forwarded players to `localhost:25566`, which Obsidian resolves through DNS rather than `/etc/hosts`, so it rejected every connection, the server image's startup probe included, and the server was restarted over and over. The sidecar forwards to `127.0.0.1:25566` now.
 
 # v0.5.0-alpha1
 
