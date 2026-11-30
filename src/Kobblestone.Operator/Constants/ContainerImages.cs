@@ -8,7 +8,7 @@ public static class ContainerImages
     /// <summary>
     /// <a href="https://github.com/kobblestoneio/obsidian">Obsidian</a>, the router of `Router`s and the proxy sidecar of `Server`s.
     /// </summary>
-    public const string Obsidian = "ghcr.io/kobblestoneio/obsidian:0.3.0-alpha1";
+    public const string Obsidian = "ghcr.io/kobblestoneio/obsidian:0.3.0";
 
     public const string Proxy = "itzg/mc-proxy:java25-2026.11.2";
 

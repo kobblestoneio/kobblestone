@@ -1,6 +1,21 @@
+- [v0.5.0-alpha4](#v050-alpha4)
 - [v0.5.0-alpha3](#v050-alpha3)
 - [v0.5.0-alpha2](#v050-alpha2)
 - [v0.5.0-alpha1](#v050-alpha1)
+
+# v0.5.0-alpha4
+
+Image: `ghcr.io/kobblestoneio/kobblestone:0.5.0-alpha4`; manifests at `get.kobblestone.io/v0.5.0-alpha4/kobblestone.yaml`. It is not tagged `latest`.
+
+## Changes by Kind
+
+### Feature
+
+- While a hibernating server starts after a player woke it, the server list keeps showing it as sleeping (`Sleeping, join to wake it up`) instead of the message that asks players to join again. A player who joins after the 25 seconds the router holds them still gets that message.
+
+### Dependency
+
+- Update Obsidian from 0.3.0-alpha1 to [0.3.0](https://github.com/kobblestoneio/obsidian/blob/main/CHANGELOG.md#v030) for `Router`s and `Server` sidecars. Router Pods and servers are restarted once. A `Router` with `spec.pod.image` keeps its image.
 
 # v0.5.0-alpha3
 
